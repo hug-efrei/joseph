@@ -372,6 +372,15 @@ func toKepub(ctx context.Context, r io.Reader) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Garde-fou zip bomb : archive/zip refuse de lire plus que la taille
+	// déclarée de chaque entrée, borner la somme déclarée suffit donc.
+	var total uint64
+	for _, f := range zr.File {
+		total += f.UncompressedSize64
+		if total > maxEpubBytes {
+			return nil, fmt.Errorf("EPUB décompressé trop gros (> %d Mo)", maxEpubBytes>>20)
+		}
+	}
 	var out bytes.Buffer
 	if err := kepub.NewConverter().Convert(ctx, &out, zr); err != nil {
 		return nil, err

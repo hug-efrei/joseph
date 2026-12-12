@@ -130,9 +130,6 @@ func (e atomEntry) toBook() Book {
 			fileID := parseFileIDFromHref(l.Href)
 			format := strings.ToLower(l.Title)
 			b.Files = append(b.Files, BookFile{ID: fileID, Format: format})
-			if format == "kepub" {
-				b.HasKepub = true
-			}
 		}
 	}
 

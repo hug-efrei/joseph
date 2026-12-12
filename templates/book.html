@@ -159,11 +159,6 @@
             /* Espace entre les boutons */
         }
 
-        .btn-big.secondary {
-            background: #fff;
-            color: #000;
-        }
-
         .btn-big:active {
             box-shadow: 2px 2px 0 var(--shadow-color-active);
             transform: translate(2px, 2px);
@@ -235,10 +230,7 @@
         </div>
 
         <div class="actions-stack">
-            <a href="/download/{{.Book.ID}}" class="btn-big">Standard ⬇</a>
-            {{ if .Book.HasKepub }}
-            <a href="/download/{{.Book.ID}}?mode=kepub" class="btn-big secondary">Kobo ⬇</a>
-            {{ end }}
+            <a href="{{ dl .Book .Kobo }}" class="btn-big">⬇ Télécharger</a>
         </div>
 
         {{ if .Description }}

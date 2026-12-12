@@ -1,6 +1,8 @@
 package main
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"fmt"
 	"html/template"
@@ -14,8 +16,11 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/gin-gonic/gin"
+	"github.com/pgaskin/kepubify/v4/kepub"
+	"golang.org/x/text/unicode/norm"
 )
 
 // Configuration par défaut
@@ -36,7 +41,6 @@ type Book struct {
 	SeriesID      int
 	SeriesIndex   float64
 	Description   string
-	HasKepub      bool
 	Files         []BookFile
 }
 
@@ -98,6 +102,7 @@ func main() {
 
 	r.SetFuncMap(template.FuncMap{
 		"safe": func(s string) template.HTML { return template.HTML(s) },
+		"dl":   downloadPath,
 	})
 
 	r.LoadHTMLGlob("templates/*")
@@ -116,7 +121,7 @@ func main() {
 		pageSize := BooksPerPage // Défaut desktop (24)
 
 		uaLower := strings.ToLower(userAgent)
-		isLimited := strings.Contains(uaLower, "kobo") ||
+		isLimited := isKobo(userAgent) ||
 			strings.Contains(uaLower, "mobile") ||
 			strings.Contains(uaLower, "android") ||
 			strings.Contains(uaLower, "kindle") ||
@@ -156,6 +161,7 @@ func main() {
 			"Page": page, "HasNext": hasNext, "PrevPage": page - 1, "NextPage": page + 1,
 			"ShowSearch": showSearch,
 			"LastPage":   lastPage,
+			"Kobo":       isKobo(userAgent),
 		})
 	})
 
@@ -178,6 +184,7 @@ func main() {
 			"BackQuery":      backQuery,
 			"BackPage":       backPage,
 			"BackSearchMode": backSearchMode,
+			"Kobo":           isKobo(c.GetHeader("User-Agent")),
 		})
 	})
 
@@ -226,45 +233,66 @@ func main() {
 		c.Data(http.StatusOK, "image/jpeg", body)
 	})
 
-	// Route Download — proxy vers BookOrbit, en choisissant le fichier selon
-	// la priorité de format demandée (Kobo → kepub sinon epub, Standard →
-	// l'inverse). BookOrbit gère lui-même Content-Type/Content-Disposition.
-	r.GET("/download/:id", func(c *gin.Context) {
+	// Route Download — un seul bouton : le format dépend de l'appareil.
+	// Kobo → kepub (fichier kepub natif, sinon EPUB converti à la volée),
+	// tout le reste (iPhone, ordinateur…) → EPUB. Le nom de fichier est aussi
+	// dans l'URL (/download/12/Titre.kepub.epub) : le navigateur Kobo se fie à
+	// l'extension de l'URL plus qu'aux en-têtes.
+	download := func(c *gin.Context) {
 		id, _ := strconv.Atoi(c.Param("id"))
-		mode := c.Query("mode")
-
 		book, ok := cache.Get(id)
 		if !ok {
 			c.String(http.StatusNotFound, "Livre introuvable — reviens à la liste et réessaie.")
 			return
 		}
 
-		fileID, found := pickFile(book.Files, mode == "kepub")
+		kobo := isKobo(c.GetHeader("User-Agent"))
+		file, found := pickFile(book.Files, kobo)
 		if !found {
 			c.String(http.StatusNotFound, "Aucun fichier disponible pour ce livre")
 			return
 		}
 
-		resp, err := client.proxyGet(fmt.Sprintf("/api/v1/opds/%d/download?fileId=%d", id, fileID), nil)
+		resp, err := client.proxyGet(fmt.Sprintf("/api/v1/opds/%d/download?fileId=%d", id, file.ID), nil)
 		if err != nil {
-			c.Status(http.StatusBadGateway)
+			c.String(http.StatusBadGateway, "BookOrbit est injoignable, réessaie dans un instant.")
 			return
 		}
 		defer resp.Body.Close()
 
-		if resp.StatusCode != http.StatusOK {
-			c.Status(resp.StatusCode)
+		switch {
+		case resp.StatusCode == http.StatusConflict:
+			// BookOrbit prépare encore le fichier (livre tout juste importé).
+			c.String(http.StatusConflict, "Livre en cours de préparation, réessaie dans une minute.")
+			return
+		case resp.StatusCode != http.StatusOK:
+			c.String(resp.StatusCode, "Téléchargement impossible (BookOrbit HTTP %d).", resp.StatusCode)
 			return
 		}
 
-		for _, h := range []string{"Content-Type", "Content-Disposition", "Content-Length"} {
-			if v := resp.Header.Get(h); v != "" {
-				c.Header(h, v)
+		c.Header("Content-Type", "application/epub+zip")
+		c.Header("Content-Disposition", `attachment; filename="`+downloadName(book, kobo)+`"`)
+
+		if kobo && file.Format != "kepub" {
+			out, err := toKepub(c.Request.Context(), resp.Body)
+			if err != nil {
+				log.Printf("kepub: conversion du livre %d impossible : %v", id, err)
+				c.String(http.StatusInternalServerError, "Conversion Kobo impossible pour ce livre.")
+				return
 			}
+			c.Header("Content-Length", strconv.Itoa(len(out)))
+			c.Data(http.StatusOK, "application/epub+zip", out)
+			return
+		}
+
+		if v := resp.Header.Get("Content-Length"); v != "" {
+			c.Header("Content-Length", v)
 		}
 		c.Status(http.StatusOK)
 		io.Copy(c.Writer, resp.Body)
-	})
+	}
+	r.GET("/download/:id", download)
+	r.GET("/download/:id/:name", download)
 
 	srv := &http.Server{
 		Addr:              ":" + Port,
@@ -297,30 +325,91 @@ func main() {
 // pickFile choisit le fichier à télécharger selon la priorité de format :
 // preferKepub=true  → kepub, sinon epub, sinon le premier disponible.
 // preferKepub=false → epub, sinon kepub, sinon le premier disponible.
-func pickFile(files []BookFile, preferKepub bool) (int, bool) {
+func pickFile(files []BookFile, preferKepub bool) (BookFile, bool) {
 	first, second := "epub", "kepub"
 	if preferKepub {
 		first, second = "kepub", "epub"
 	}
-	if id, ok := findFormat(files, first); ok {
-		return id, true
+	if f, ok := findFormat(files, first); ok {
+		return f, true
 	}
-	if id, ok := findFormat(files, second); ok {
-		return id, true
+	if f, ok := findFormat(files, second); ok {
+		return f, true
 	}
 	if len(files) > 0 {
-		return files[0].ID, true
+		return files[0], true
 	}
-	return 0, false
+	return BookFile{}, false
 }
 
-func findFormat(files []BookFile, format string) (int, bool) {
+func findFormat(files []BookFile, format string) (BookFile, bool) {
 	for _, f := range files {
 		if strings.EqualFold(f.Format, format) {
-			return f.ID, true
+			return f, true
 		}
 	}
-	return 0, false
+	return BookFile{}, false
+}
+
+func isKobo(userAgent string) bool {
+	return strings.Contains(strings.ToLower(userAgent), "kobo")
+}
+
+// maxEpubBytes borne la taille lue en mémoire pour la conversion kepub.
+const maxEpubBytes = 200 << 20
+
+// toKepub convertit un EPUB en KEPUB en mémoire (kepubify, même moteur que
+// la synchro Kobo de BookOrbit).
+func toKepub(ctx context.Context, r io.Reader) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, maxEpubBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxEpubBytes {
+		return nil, fmt.Errorf("EPUB trop gros (> %d Mo)", maxEpubBytes>>20)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return nil, err
+	}
+	var out bytes.Buffer
+	if err := kepub.NewConverter().Convert(ctx, &out, zr); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
+// downloadName donne un nom ASCII sans espaces ("Les-Piliers-de-la-Terre.kepub.epub") :
+// pas d'encodage à faire dans l'URL ni dans Content-Disposition.
+func downloadName(b Book, kobo bool) string {
+	var sb strings.Builder
+	dash := false
+	for _, r := range norm.NFD.String(b.Title) {
+		switch {
+		case r < unicode.MaxASCII && (unicode.IsLetter(r) || unicode.IsDigit(r)):
+			sb.WriteRune(r)
+			dash = false
+		case unicode.Is(unicode.Mn, r): // accent détaché par NFD : on l'ignore
+		case !dash && sb.Len() > 0:
+			sb.WriteByte('-')
+			dash = true
+		}
+	}
+	name := strings.TrimSuffix(sb.String(), "-")
+	if len(name) > 80 {
+		name = strings.TrimSuffix(name[:80], "-")
+	}
+	if name == "" {
+		name = "livre-" + strconv.Itoa(b.ID)
+	}
+	if kobo {
+		return name + ".kepub.epub"
+	}
+	return name + ".epub"
+}
+
+func downloadPath(b Book, kobo bool) string {
+	return "/download/" + strconv.Itoa(b.ID) + "/" + downloadName(b, kobo)
 }
 
 func getEnv(key, fallback string) string {

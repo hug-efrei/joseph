@@ -10,7 +10,7 @@ Joseph est une alternative moderne à COPS, écrite en **Go** pour la performanc
   * **Ultra-rapide :** Backend en Go (Golang), rendu des pages instantané (SSR), binaire statique (plus de CGO).
   * **Natif BookOrbit :** Catalogue, recherche, couvertures et téléchargements consommés via l'OPDS de BookOrbit — aucune dépendance à Calibre.
   * **Recherche :** Recherche par Titre ou Auteur, filtrage par auteur/série.
-  * **Téléchargement :** Priorise le format KEPUB s'il existe, sinon EPUB (BookOrbit gère lui-même la conversion/le nommage).
+  * **Téléchargement :** un seul bouton « Télécharger », le format dépend de l'appareil (User-Agent) : sur **Kobo** un KEPUB (fichier kepub natif s'il existe, sinon l'EPUB converti à la volée en mémoire avec la bibliothèque Go de [kepubify](https://github.com/pgaskin/kepubify)), partout ailleurs (iPhone, ordinateur) un EPUB. Le nom de fichier ASCII est aussi dans l'URL (`/download/12/Titre.kepub.epub`) car le navigateur Kobo se fie à l'extension de l'URL. Un livre tout juste importé peut répondre « en cours de préparation » pendant une minute (409 de BookOrbit).
 
 ## Limite connue
 
@@ -25,7 +25,7 @@ L'OPDS de BookOrbit n'expose pas de route "un livre par id", seulement des flux 
 
 Joseph est prévu pour tourner nativement dans son propre LXC (Proxmox), à côté du LXC BookOrbit — pas de Docker requis, un simple binaire Go + un service systemd, comme le reste des services `dns_xxx`/`port_xxx` de ce style de homelab.
 
-1. Créer un LXC Debian ou Ubuntu (template standard, quelques centaines de Mo suffisent — pas de conversion d'ebook lourde côté Joseph, tout est délégué à BookOrbit).
+1. Créer un LXC Debian ou Ubuntu (template standard, quelques centaines de Mo suffisent ; la conversion kepub d'un livre se fait en mémoire, environ 2 à 3 fois la taille de l'EPUB).
 2. Dans le LXC, en root :
 
    ```bash

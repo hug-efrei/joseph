@@ -366,10 +366,7 @@
                     class="card-cover-container" style="background-image: url('/cover/{{.ID}}');">
                 </a>
                 <div class="card-actions-flush">
-                    <a href="/download/{{.ID}}" class="btn-retro-flush">Epub</a>
-                    {{ if .HasKepub }}
-                    <a href="/download/{{.ID}}?mode=kepub" class="btn-retro-flush">Kobo</a>
-                    {{ end }}
+                    <a href="{{ dl . $.Kobo }}" class="btn-retro-flush">Télécharger</a>
                 </div>
             </div>
 

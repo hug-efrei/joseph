@@ -376,10 +376,10 @@ func toKepub(ctx context.Context, r io.Reader) ([]byte, error) {
 	// déclarée de chaque entrée, borner la somme déclarée suffit donc.
 	var total uint64
 	for _, f := range zr.File {
-		total += f.UncompressedSize64
-		if total > maxEpubBytes {
+		if f.UncompressedSize64 > maxEpubBytes-total { // avant l'addition : pas de débordement
 			return nil, fmt.Errorf("EPUB décompressé trop gros (> %d Mo)", maxEpubBytes>>20)
 		}
+		total += f.UncompressedSize64
 	}
 	var out bytes.Buffer
 	if err := kepub.NewConverter().Convert(ctx, &out, zr); err != nil {

@@ -127,6 +127,7 @@
             border: 3px solid #000;
             padding: 15px;
             text-align: justify;
+            white-space: pre-line;
             font-size: 1rem;
             line-height: 1.4;
             margin-bottom: 20px;
@@ -233,10 +234,10 @@
             <a href="{{ dl .Book .Kobo }}" class="btn-big">⬇ Télécharger</a>
         </div>
 
-        {{ if .Description }}
+        {{ if .Book.Description }}
         <div class="desc-box">
             <h3 style="margin-top:0; text-transform:uppercase;">Résumé</h3>
-            {{ .Description }}
+            {{ .Book.Description }}
         </div>
         {{ end }}
 
@@ -245,7 +246,7 @@
     <!-- FOOTER FIXE RETRO -->
     <div class="footer-fixed">
         <div style="max-width: 600px; margin: 0 auto; width: 100%;">
-            <a href="/?q={{.BackQuery}}&page={{.BackPage}}&search_mode={{.BackSearchMode}}" class="btn-back">←
+            <a href="/?q={{.BackQuery}}&page={{.BackPage}}&author={{.BackAuthor}}&series_id={{.BackSeriesID}}&search_mode={{.BackSearchMode}}" class="btn-back">←
                 RETOUR</a>
         </div>
     </div>

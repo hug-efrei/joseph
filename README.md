@@ -7,9 +7,9 @@ Joseph est une alternative moderne à COPS, écrite en **Go** pour la performanc
 ## ✨ Fonctionnalités
 
   * **Kobo-First :** Interface noire et blanche, gros boutons tactiles, pas de JavaScript complexe.
-  * **Ultra-rapide :** Backend en Go (Golang), rendu des pages instantané (SSR), binaire statique (plus de CGO).
+  * **Ultra-rapide :** Backend en Go, bibliothèque standard `net/http` + `html/template` (pas de framework), rendu côté serveur, binaire statique.
   * **Natif BookOrbit :** Catalogue, recherche, couvertures et téléchargements consommés via l'OPDS de BookOrbit — aucune dépendance à Calibre.
-  * **Recherche :** Recherche par Titre ou Auteur, filtrage par auteur/série.
+  * **Recherche et filtres :** recherche par titre ou auteur ; bouton `≡` pour choisir une série ou un auteur dans une liste. Une série s'affiche dans l'ordre des tomes (Joseph trie lui-même : l'ordre de BookOrbit dépend d'un réglage du compte OPDS).
   * **Téléchargement :** un seul bouton « Télécharger », le format dépend de l'appareil (User-Agent) : sur **Kobo** un KEPUB (fichier kepub natif s'il existe, sinon l'EPUB converti à la volée en mémoire avec la bibliothèque Go de [kepubify](https://github.com/pgaskin/kepubify)), partout ailleurs (iPhone, ordinateur) un EPUB. Le nom de fichier ASCII est aussi dans l'URL (`/download/12/Titre.kepub.epub`) car le navigateur Kobo se fie à l'extension de l'URL. Un livre tout juste importé peut répondre « en cours de préparation » pendant une minute (409 de BookOrbit).
 
 ## Limite connue
@@ -29,10 +29,10 @@ Joseph est prévu pour tourner nativement dans son propre LXC (Proxmox), à côt
 2. Dans le LXC, en root :
 
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/hug-efrei/joseph/bookorbit-native/install.sh | bash
+   curl -fsSL https://raw.githubusercontent.com/hug-efrei/joseph/main/install.sh | bash
    ```
 
-   (remplacer `bookorbit-native` par `main` une fois la branche fusionnée). Sans variables d'environnement, le script demande interactivement `BOOKORBIT_URL`, l'utilisateur et le mot de passe OPDS.
+   À la première installation, sans variables d'environnement, le script demande `BOOKORBIT_URL`, l'utilisateur et le mot de passe OPDS.
 
    Pour une installation non interactive :
 
@@ -40,11 +40,14 @@ Joseph est prévu pour tourner nativement dans son propre LXC (Proxmox), à côt
    BOOKORBIT_URL=http://192.168.1.24:3000 \
    BOOKORBIT_OPDS_USER=joseph \
    BOOKORBIT_OPDS_PASSWORD=xxxxx \
-   JOSEPH_REF=bookorbit-native \
    bash install.sh
    ```
 
-Le script installe Go si besoin, crée un utilisateur système `joseph` dédié (pas root), compile le binaire, écrit `/opt/joseph/.env` (permissions 600) et un service systemd `joseph.service` (`Restart=on-failure`), puis le démarre. Relancer le script met à jour une installation existante (git pull + rebuild + restart) au lieu d'en recréer une.
+Le script installe ou met à jour Go (dernière version stable de go.dev, SHA256 vérifié), crée un utilisateur système `joseph` dédié (pas root), compile le binaire, écrit `/opt/joseph/.env` (permissions 600) et un service systemd `joseph.service` (`Restart=on-failure`), puis le démarre. Relancer le script met à jour une installation existante (git pull + rebuild + restart, `JOSEPH_REF` pour une autre branche que `main`) : il reprend la config de `/opt/joseph/.env` sans rien redemander et vide le cache des couvertures.
+
+```bash
+pct exec <id> -- bash /opt/joseph/install.sh
+```
 
 Gestion du service :
 
@@ -54,25 +57,3 @@ journalctl -u joseph -f
 ```
 
 Pour l'exposer automatiquement via Caddy (convention hve), ajouter les tags `dns_joseph;port_8080` sur le LXC dans Proxmox.
-
-## 🐳 Installation alternative (Docker)
-
-Créez un fichier `docker-compose.yml` :
-
-```yaml
-services:
-  joseph:
-    image: votre-pseudo-dockerhub/joseph:latest
-    container_name: joseph
-    ports:
-      - "8090:8080"
-    environment:
-      - BOOKORBIT_URL=http://192.168.1.24:3000
-      - BOOKORBIT_OPDS_USER=joseph
-      - BOOKORBIT_OPDS_PASSWORD=change-me
-    volumes:
-      - joseph_cache:/data/cache
-    restart: unless-stopped
-
-volumes:
-  joseph_cache:

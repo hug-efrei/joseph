@@ -49,6 +49,14 @@ prompt_if_empty() {
 
 echo "=== Joseph — installation LXC native ==="
 
+# Mise à jour : on reprend la config existante au lieu de la redemander
+# (les variables passées en ligne de commande restent prioritaires).
+if [[ -f "$ENV_FILE" ]]; then
+  while IFS='=' read -r key value; do
+    [[ "$key" =~ ^[A-Z_]+$ && -z "${!key:-}" ]] && printf -v "$key" '%s' "${value//\"/}"
+  done < "$ENV_FILE"
+fi
+
 prompt_if_empty BOOKORBIT_URL "URL de BookOrbit (ex: http://192.168.1.24:3000)"
 prompt_if_empty BOOKORBIT_OPDS_USER "Utilisateur OPDS BookOrbit (Réglages > OPDS)"
 prompt_if_empty BOOKORBIT_OPDS_PASSWORD "Mot de passe OPDS" secret
@@ -57,19 +65,21 @@ echo "--- Dépendances système ---"
 apt-get update -qq
 apt-get install -y -qq git curl ca-certificates jq >/dev/null
 
-if ! command -v go >/dev/null 2>&1; then
-  echo "--- Installation de Go ---"
+# On récupère la dernière version stable et son SHA256 officiel depuis
+# l'API JSON de go.dev (pas de fichier .sha256 séparé par tarball, et pas
+# de version codée en dur qui finirait par devenir obsolète). Go est
+# (ré)installé s'il manque ou s'il est plus ancien que cette version.
+RELEASE_JSON="$(curl -fsSL 'https://go.dev/dl/?mode=json')"
+GO_LATEST="$(echo "$RELEASE_JSON" | jq -r '[.[] | select(.stable==true)][0].version')"
+GO_CURRENT="$(go env GOVERSION 2>/dev/null || true)"
+if [[ "$GO_CURRENT" != "$GO_LATEST" ]]; then
+  echo "--- Installation de Go $GO_LATEST (actuel : ${GO_CURRENT:-aucun}) ---"
   ARCH="$(dpkg --print-architecture)"
   case "$ARCH" in
     amd64) GO_ARCH="amd64" ;;
     arm64) GO_ARCH="arm64" ;;
     *) echo "Architecture non supportée par ce script : $ARCH" >&2; exit 1 ;;
   esac
-
-  # On récupère la dernière version stable et son SHA256 officiel depuis
-  # l'API JSON de go.dev (pas de fichier .sha256 séparé par tarball, et pas
-  # de version codée en dur qui finirait par devenir obsolète).
-  RELEASE_JSON="$(curl -fsSL 'https://go.dev/dl/?mode=json')"
   GO_ASSET="$(echo "$RELEASE_JSON" | jq -r --arg arch "$GO_ARCH" \
     '[.[] | select(.stable==true)][0].files[] | select(.os=="linux" and .arch==$arch and .kind=="archive") | .filename')"
   EXPECTED_SHA256="$(echo "$RELEASE_JSON" | jq -r --arg arch "$GO_ARCH" \
@@ -118,9 +128,10 @@ if [[ -d "$JOSEPH_DIR/.git" ]]; then
   # Le dépôt appartient à $JOSEPH_USER (chown fait en fin d'installation
   # précédente) : on exécute git en tant que cet utilisateur plutôt qu'en
   # root, sinon git refuse l'opération ("detected dubious ownership").
+  # checkout -B sur FETCH_HEAD : marche quelle que soit la branche du clone
+  # (un clone --depth 1 ne connaît que sa branche d'origine).
   runuser -u "$JOSEPH_USER" -- git -C "$JOSEPH_DIR" fetch --depth 1 origin "$JOSEPH_REF"
-  runuser -u "$JOSEPH_USER" -- git -C "$JOSEPH_DIR" checkout -q "$JOSEPH_REF"
-  runuser -u "$JOSEPH_USER" -- git -C "$JOSEPH_DIR" reset --hard "origin/$JOSEPH_REF" 2>/dev/null || runuser -u "$JOSEPH_USER" -- git -C "$JOSEPH_DIR" reset --hard FETCH_HEAD
+  runuser -u "$JOSEPH_USER" -- git -C "$JOSEPH_DIR" checkout -q -f -B "$JOSEPH_REF" FETCH_HEAD
 else
   echo "--- Clonage du dépôt (ref: $JOSEPH_REF) ---"
   rm -rf "$JOSEPH_DIR"
@@ -130,6 +141,9 @@ fi
 echo "--- Compilation ---"
 (cd "$JOSEPH_DIR" && CGO_ENABLED=0 go build -ldflags '-s -w' -o server .)
 
+# Cache des couvertures vidé à chaque mise à jour : une couverture corrigée
+# dans BookOrbit réapparaît ainsi au prochain déploiement.
+rm -rf "$JOSEPH_CACHE_DIR"
 mkdir -p "$JOSEPH_CACHE_DIR"
 chown -R "$JOSEPH_USER":"$JOSEPH_USER" "$JOSEPH_DIR" "$JOSEPH_CACHE_DIR"
 

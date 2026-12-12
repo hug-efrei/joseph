@@ -12,13 +12,13 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 	"unicode"
 
-	"github.com/gin-gonic/gin"
 	"github.com/pgaskin/kepubify/v4/kepub"
 	"golang.org/x/text/unicode/norm"
 )
@@ -40,7 +40,7 @@ type Book struct {
 	Series        string
 	SeriesID      int
 	SeriesIndex   float64
-	Description   string
+	Description   string // texte brut (BookOrbit retire le HTML)
 	Files         []BookFile
 }
 
@@ -49,254 +49,246 @@ type BookFile struct {
 	Format string // "epub", "kepub", "pdf", ... (tel que renvoyé par BookOrbit)
 }
 
-// CompactLogger est un middleware Gin minimaliste pour Docker
-func CompactLogger() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		start := time.Now()
-		c.Next()
+var tmpl = template.Must(template.New("").Funcs(template.FuncMap{
+	"dl": downloadPath,
+}).ParseGlob("templates/*.html"))
 
-		latency := time.Since(start)
-		status := c.Writer.Status()
-
-		cacheStatus, _ := c.Get("cache_status")
-		tag := ""
-		if cacheStatus != nil {
-			tag = fmt.Sprintf(" [%s]", cacheStatus)
-		}
-
-		// Format ultra-compact : HH:MM:SS | STATUS | METHOD | LATENCY | PATH [TAG]
-		fmt.Printf("%s | %d | %s | %v | %s%s\n",
-			time.Now().Format("15:04:05"),
-			status,
-			c.Request.Method,
-			latency.Round(time.Microsecond),
-			c.Request.URL.RequestURI(),
-			tag,
-		)
+func render(w http.ResponseWriter, name string, data any) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := tmpl.ExecuteTemplate(w, name, data); err != nil {
+		log.Printf("template %s : %v", name, err)
 	}
 }
 
+// statusWriter retient le code HTTP pour le log.
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+// logRequests : HH:MM:SS | STATUS | METHOD | LATENCY | PATH
+func logRequests(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(sw, r)
+		fmt.Printf("%s | %d | %s | %v | %s\n", start.Format("15:04:05"), sw.status, r.Method,
+			time.Since(start).Round(time.Microsecond), r.URL.RequestURI())
+	})
+}
+
 func main() {
-	bookorbitURL := requireEnv("BOOKORBIT_URL")
-	bookorbitUser := requireEnv("BOOKORBIT_OPDS_USER")
-	bookorbitPassword := requireEnv("BOOKORBIT_OPDS_PASSWORD")
+	client := newOpdsClient(requireEnv("BOOKORBIT_URL"), requireEnv("BOOKORBIT_OPDS_USER"), requireEnv("BOOKORBIT_OPDS_PASSWORD"))
 
 	if err := os.MkdirAll(CacheDir, 0755); err != nil {
 		log.Printf("⚠️  ERREUR : Impossible de créer le dossier cache : %v", err)
-	} else {
-		log.Printf("✅ Dossier cache prêt : %s", CacheDir)
 	}
-
-	client := newOpdsClient(bookorbitURL, bookorbitUser, bookorbitPassword)
 	if err := client.Ping(); err != nil {
-		log.Printf("⚠️  BookOrbit (%s) injoignable au démarrage : %v — nouvelle tentative à la prochaine requête", bookorbitURL, err)
+		log.Printf("⚠️  BookOrbit (%s) injoignable au démarrage : %v — nouvelle tentative à la prochaine requête", client.baseURL, err)
 	} else {
-		log.Printf("✅ Connecté à BookOrbit : %s", bookorbitURL)
+		log.Printf("✅ Connecté à BookOrbit : %s", client.baseURL)
 	}
 
 	cache := newBookCache(5000)
+	mux := http.NewServeMux()
 
-	gin.SetMode(gin.ReleaseMode)
-	r := gin.New() // Pas de logger par défaut
-	r.Use(CompactLogger(), gin.Recovery())
-
-	r.SetFuncMap(template.FuncMap{
-		"safe": func(s string) template.HTML { return template.HTML(s) },
-		"dl":   downloadPath,
-	})
-
-	r.LoadHTMLGlob("templates/*")
-
-	// Route Accueil (Liste intelligente)
-	r.GET("/", func(c *gin.Context) {
-		query := c.Query("q")
-		author := c.Query("author")
-		seriesIDStr := c.Query("series_id")
-		pageStr := c.Query("page")
-		searchMode := c.Query("search_mode") // Toggle barre de recherche
-		lastPage := c.Query("last_page")     // Mémoire navigation
-
-		// Détection du terminal pour adapter la pagination
-		userAgent := c.GetHeader("User-Agent")
-		pageSize := BooksPerPage // Défaut desktop (24)
-
-		uaLower := strings.ToLower(userAgent)
-		isLimited := isKobo(userAgent) ||
-			strings.Contains(uaLower, "mobile") ||
-			strings.Contains(uaLower, "android") ||
-			strings.Contains(uaLower, "kindle") ||
-			strings.Contains(uaLower, "ipad") ||
-			strings.Contains(uaLower, "iphone")
-
-		if isLimited {
-			pageSize = 8 // 2 lignes sur Kobo (4 cols) ou 4 lignes sur Mobile (2 cols)
-		}
-
-		page, _ := strconv.Atoi(pageStr)
+	// Accueil : liste paginée, avec recherche ou filtre auteur/série.
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		query, author, lastPage := q.Get("q"), q.Get("author"), q.Get("last_page")
+		seriesID, _ := strconv.Atoi(q.Get("series_id"))
+		page, _ := strconv.Atoi(q.Get("page"))
 		if page < 1 {
 			page = 1
 		}
-		seriesID, _ := strconv.Atoi(seriesIDStr)
 
-		books, total, err := client.fetchCatalog(catalogParams{
-			Page:     page,
-			Size:     pageSize,
-			Query:    query,
-			Author:   author,
-			SeriesID: seriesID,
-		})
+		pageSize := BooksPerPage
+		if isSmallScreen(r.UserAgent()) {
+			pageSize = 8 // 2 lignes sur Kobo (4 cols) ou 4 lignes sur mobile (2 cols)
+		}
+
+		var books []Book
+		var total int
+		var err error
+		if seriesID > 0 {
+			// L'ordre de BookOrbit dépend d'un réglage du compte OPDS : on trie
+			// nous-mêmes la série par tome, puis on pagine.
+			// shortcut: une série de plus de 100 livres est tronquée, paginer l'appel si ça arrive.
+			books, _, err = client.fetchCatalog(catalogParams{Page: 1, Size: 100, SeriesID: seriesID})
+			sort.SliceStable(books, func(i, j int) bool { return books[i].SeriesIndex < books[j].SeriesIndex })
+			total = len(books)
+			cache.PutAll(books)
+			books = books[min((page-1)*pageSize, total):min(page*pageSize, total)]
+		} else {
+			books, total, err = client.fetchCatalog(catalogParams{Page: page, Size: pageSize, Query: query, Author: author})
+			cache.PutAll(books)
+		}
 		if err != nil {
 			log.Printf("bookorbit: %v", err)
-			c.String(http.StatusBadGateway, "BookOrbit est injoignable, réessaie dans un instant.")
+			http.Error(w, "BookOrbit est injoignable, réessaie dans un instant.", http.StatusBadGateway)
 			return
 		}
-		cache.PutAll(books)
 
-		hasNext := page*pageSize < total
-		showSearch := searchMode == "true"
+		filter := ""
+		switch {
+		case seriesID > 0 && len(books) > 0:
+			filter = "Série : " + books[0].Series
+		case seriesID > 0:
+			filter = "Série"
+		case author != "":
+			filter = "Auteur : " + author
+		case query != "":
+			filter = "Recherche : " + query
+		}
 
-		c.HTML(http.StatusOK, "index.html", gin.H{
-			"Books": books, "Query": query,
-			"Author": author, "SeriesID": seriesIDStr,
-			"Page": page, "HasNext": hasNext, "PrevPage": page - 1, "NextPage": page + 1,
-			"ShowSearch": showSearch,
-			"LastPage":   lastPage,
-			"Kobo":       isKobo(userAgent),
+		seriesIDStr := ""
+		if seriesID > 0 {
+			seriesIDStr = strconv.Itoa(seriesID)
+		}
+		render(w, "index.html", map[string]any{
+			"Books": books, "Query": query, "Author": author, "SeriesID": seriesIDStr, "Filter": filter,
+			"Page": page, "HasNext": page*pageSize < total, "PrevPage": page - 1, "NextPage": page + 1,
+			"ShowSearch": q.Get("search_mode") == "true", "LastPage": lastPage,
+			"Kobo": isKobo(r.UserAgent()),
 		})
 	})
 
-	// Route Détails
-	r.GET("/book/:id", func(c *gin.Context) {
-		id, _ := strconv.Atoi(c.Param("id"))
+	// Choix d'un filtre : listes des séries et des auteurs.
+	mux.HandleFunc("GET /filtres", func(w http.ResponseWriter, r *http.Request) {
+		series, err := client.fetchNav("/api/v1/opds/series")
+		if err == nil {
+			var authors []navItem
+			authors, err = client.fetchNav("/api/v1/opds/authors")
+			if err == nil {
+				render(w, "filters.html", map[string]any{"Series": series, "Authors": authors})
+				return
+			}
+		}
+		log.Printf("bookorbit: %v", err)
+		http.Error(w, "BookOrbit est injoignable, réessaie dans un instant.", http.StatusBadGateway)
+	})
+
+	// Détails d'un livre.
+	mux.HandleFunc("GET /book/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id, _ := strconv.Atoi(r.PathValue("id"))
 		book, ok := cache.Get(id)
 		if !ok {
-			c.String(http.StatusNotFound, "Livre introuvable — reviens à la liste et réessaie (le cache a peut-être expiré).")
+			http.Error(w, "Livre introuvable — reviens à la liste et réessaie (le cache a peut-être expiré).", http.StatusNotFound)
 			return
 		}
-
-		backQuery := c.Query("q")
-		backPage := c.Query("page")
-		backSearchMode := c.Query("search_mode")
-
-		c.HTML(http.StatusOK, "book.html", gin.H{
-			"Book":           book,
-			"Description":    template.HTML(book.Description),
-			"BackQuery":      backQuery,
-			"BackPage":       backPage,
-			"BackSearchMode": backSearchMode,
-			"Kobo":           isKobo(c.GetHeader("User-Agent")),
+		q := r.URL.Query()
+		render(w, "book.html", map[string]any{
+			"Book": book, "Kobo": isKobo(r.UserAgent()),
+			"BackQuery": q.Get("q"), "BackPage": q.Get("page"), "BackSearchMode": q.Get("search_mode"),
+			"BackAuthor": q.Get("author"), "BackSeriesID": q.Get("series_id"),
 		})
 	})
 
-	// Route Image de couverture (proxy + cache disque de la miniature BookOrbit)
-	r.GET("/cover/:id", func(c *gin.Context) {
-		id := c.Param("id")
-		cachePath := filepath.Join(CacheDir, id+".jpg")
-
+	// Couverture : proxy + cache disque de la miniature BookOrbit
+	// (cache vidé par install.sh à chaque mise à jour).
+	mux.HandleFunc("GET /cover/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.Atoi(r.PathValue("id"))
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		cachePath := filepath.Join(CacheDir, strconv.Itoa(id)+".jpg")
+		w.Header().Set("Cache-Control", "public, max-age=604800")
 		if _, err := os.Stat(cachePath); err == nil {
-			c.Set("cache_status", "H") // HIT
-			c.Header("Cache-Control", "public, max-age=604800")
-			c.File(cachePath)
+			http.ServeFile(w, r, cachePath)
 			return
 		}
 
-		c.Set("cache_status", "M") // MISS par défaut
-
-		resp, err := client.proxyGet("/api/v1/opds/"+id+"/thumbnail", nil)
+		resp, err := client.proxyGet(fmt.Sprintf("/api/v1/opds/%d/thumbnail", id))
 		if err != nil {
-			c.Set("cache_status", "X")
-			c.Status(http.StatusBadGateway)
+			w.WriteHeader(http.StatusBadGateway)
 			return
 		}
 		defer resp.Body.Close()
-
 		if resp.StatusCode != http.StatusOK {
-			c.Set("cache_status", "X")
-			c.Status(http.StatusNotFound)
+			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-
 		body, err := io.ReadAll(resp.Body)
 		if err != nil {
-			c.Set("cache_status", "X")
-			c.Status(http.StatusBadGateway)
+			w.WriteHeader(http.StatusBadGateway)
 			return
 		}
-
-		if err := os.WriteFile(cachePath, body, 0644); err == nil {
-			c.Set("cache_status", "C") // OK CACHED
-		} else {
-			c.Set("cache_status", "X")
+		if err := os.WriteFile(cachePath, body, 0644); err != nil {
+			log.Printf("cover %d : cache impossible : %v", id, err)
 		}
-
-		c.Header("Cache-Control", "public, max-age=604800")
-		c.Data(http.StatusOK, "image/jpeg", body)
+		w.Header().Set("Content-Type", "image/jpeg")
+		w.Write(body)
 	})
 
-	// Route Download — un seul bouton : le format dépend de l'appareil.
+	// Téléchargement — un seul bouton : le format dépend de l'appareil.
 	// Kobo → kepub (fichier kepub natif, sinon EPUB converti à la volée),
 	// tout le reste (iPhone, ordinateur…) → EPUB. Le nom de fichier est aussi
 	// dans l'URL (/download/12/Titre.kepub.epub) : le navigateur Kobo se fie à
 	// l'extension de l'URL plus qu'aux en-têtes.
-	download := func(c *gin.Context) {
-		id, _ := strconv.Atoi(c.Param("id"))
+	download := func(w http.ResponseWriter, r *http.Request) {
+		id, _ := strconv.Atoi(r.PathValue("id"))
 		book, ok := cache.Get(id)
 		if !ok {
-			c.String(http.StatusNotFound, "Livre introuvable — reviens à la liste et réessaie.")
+			http.Error(w, "Livre introuvable — reviens à la liste et réessaie.", http.StatusNotFound)
 			return
 		}
-
-		kobo := isKobo(c.GetHeader("User-Agent"))
-		file, found := pickFile(book.Files, kobo)
+		file, convert, name, found := pickDownload(book, isKobo(r.UserAgent()))
 		if !found {
-			c.String(http.StatusNotFound, "Aucun fichier disponible pour ce livre")
+			http.Error(w, "Aucun fichier disponible pour ce livre", http.StatusNotFound)
 			return
 		}
 
-		resp, err := client.proxyGet(fmt.Sprintf("/api/v1/opds/%d/download?fileId=%d", id, file.ID), nil)
+		resp, err := client.proxyGet(fmt.Sprintf("/api/v1/opds/%d/download?fileId=%d", id, file.ID))
 		if err != nil {
-			c.String(http.StatusBadGateway, "BookOrbit est injoignable, réessaie dans un instant.")
+			http.Error(w, "BookOrbit est injoignable, réessaie dans un instant.", http.StatusBadGateway)
 			return
 		}
 		defer resp.Body.Close()
-
 		switch {
 		case resp.StatusCode == http.StatusConflict:
 			// BookOrbit prépare encore le fichier (livre tout juste importé).
-			c.String(http.StatusConflict, "Livre en cours de préparation, réessaie dans une minute.")
+			http.Error(w, "Livre en cours de préparation, réessaie dans une minute.", http.StatusConflict)
 			return
 		case resp.StatusCode != http.StatusOK:
-			c.String(resp.StatusCode, "Téléchargement impossible (BookOrbit HTTP %d).", resp.StatusCode)
+			http.Error(w, fmt.Sprintf("Téléchargement impossible (BookOrbit HTTP %d).", resp.StatusCode), resp.StatusCode)
 			return
 		}
 
-		c.Header("Content-Type", "application/epub+zip")
-		c.Header("Content-Disposition", `attachment; filename="`+downloadName(book, kobo)+`"`)
+		contentType := resp.Header.Get("Content-Type")
+		if file.Format == "epub" || file.Format == "kepub" {
+			contentType = "application/epub+zip"
+		}
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
 
-		if kobo && file.Format != "kepub" {
-			out, err := toKepub(c.Request.Context(), resp.Body)
+		if convert {
+			out, err := toKepub(r.Context(), resp.Body)
 			if err != nil {
 				log.Printf("kepub: conversion du livre %d impossible : %v", id, err)
-				c.String(http.StatusInternalServerError, "Conversion Kobo impossible pour ce livre.")
+				http.Error(w, "Conversion Kobo impossible pour ce livre.", http.StatusInternalServerError)
 				return
 			}
-			c.Header("Content-Length", strconv.Itoa(len(out)))
-			c.Data(http.StatusOK, "application/epub+zip", out)
+			w.Header().Set("Content-Length", strconv.Itoa(len(out)))
+			w.Write(out)
 			return
 		}
-
 		if v := resp.Header.Get("Content-Length"); v != "" {
-			c.Header("Content-Length", v)
+			w.Header().Set("Content-Length", v)
 		}
-		c.Status(http.StatusOK)
-		io.Copy(c.Writer, resp.Body)
+		io.Copy(w, resp.Body)
 	}
-	r.GET("/download/:id", download)
-	r.GET("/download/:id/:name", download)
+	mux.HandleFunc("GET /download/{id}", download)
+	mux.HandleFunc("GET /download/{id}/{name}", download)
 
 	srv := &http.Server{
 		Addr:              ":" + Port,
-		Handler:           r,
+		Handler:           logRequests(mux),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      5 * time.Minute, // laisse le temps aux gros téléchargements epub/kepub sur liaison lente (Kobo)
@@ -351,8 +343,41 @@ func findFormat(files []BookFile, format string) (BookFile, bool) {
 	return BookFile{}, false
 }
 
+// pickDownload décide quoi envoyer : le fichier, s'il faut le convertir en
+// kepub (Kobo + EPUB seulement) et le nom de fichier final.
+func pickDownload(b Book, kobo bool) (file BookFile, convert bool, name string, ok bool) {
+	file, ok = pickFile(b.Files, kobo)
+	if !ok {
+		return
+	}
+	convert = kobo && file.Format == "epub"
+	ext := "." + file.Format
+	if convert || file.Format == "kepub" {
+		ext = ".kepub.epub"
+	}
+	return file, convert, fileBase(b) + ext, true
+}
+
+func downloadPath(b Book, kobo bool) string {
+	_, _, name, ok := pickDownload(b, kobo)
+	if !ok {
+		return "/download/" + strconv.Itoa(b.ID)
+	}
+	return "/download/" + strconv.Itoa(b.ID) + "/" + name
+}
+
 func isKobo(userAgent string) bool {
 	return strings.Contains(strings.ToLower(userAgent), "kobo")
+}
+
+func isSmallScreen(userAgent string) bool {
+	ua := strings.ToLower(userAgent)
+	for _, s := range []string{"kobo", "mobile", "android", "kindle", "ipad", "iphone"} {
+		if strings.Contains(ua, s) {
+			return true
+		}
+	}
+	return false
 }
 
 // maxEpubBytes borne la taille lue en mémoire pour la conversion kepub.
@@ -388,9 +413,9 @@ func toKepub(ctx context.Context, r io.Reader) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-// downloadName donne un nom ASCII sans espaces ("Les-Piliers-de-la-Terre.kepub.epub") :
+// fileBase donne un nom ASCII sans espaces ("Les-Piliers-de-la-Terre") :
 // pas d'encodage à faire dans l'URL ni dans Content-Disposition.
-func downloadName(b Book, kobo bool) string {
+func fileBase(b Book) string {
 	var sb strings.Builder
 	dash := false
 	for _, r := range norm.NFD.String(b.Title) {
@@ -411,14 +436,7 @@ func downloadName(b Book, kobo bool) string {
 	if name == "" {
 		name = "livre-" + strconv.Itoa(b.ID)
 	}
-	if kobo {
-		return name + ".kepub.epub"
-	}
-	return name + ".epub"
-}
-
-func downloadPath(b Book, kobo bool) string {
-	return "/download/" + strconv.Itoa(b.ID) + "/" + downloadName(b, kobo)
+	return name
 }
 
 func getEnv(key, fallback string) string {

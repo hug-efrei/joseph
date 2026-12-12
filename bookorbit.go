@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,7 +27,9 @@ type opdsClient struct {
 	baseURL  string // ex: https://bookorbit.dev.lorien.fr (sans slash final)
 	username string
 	password string
-	http     *http.Client
+	http     *http.Client // catalogue : réponse courte, délai global de 15 s
+	stream   *http.Client // fichiers et couvertures : seul l'en-tête est borné,
+	// le corps peut durer (gros EPUB relayé vers un client lent)
 }
 
 func newOpdsClient(baseURL, username, password string) *opdsClient {
@@ -35,6 +38,7 @@ func newOpdsClient(baseURL, username, password string) *opdsClient {
 		username: username,
 		password: password,
 		http:     &http.Client{Timeout: 15 * time.Second},
+		stream:   &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, ResponseHeaderTimeout: 15 * time.Second}},
 	}
 }
 
@@ -198,23 +202,9 @@ func (c *opdsClient) fetchCatalog(p catalogParams) ([]Book, int, error) {
 		q.Set("seriesId", strconv.Itoa(p.SeriesID))
 	}
 
-	req, err := c.newRequest("GET", "/api/v1/opds/catalog?"+q.Encode(), nil)
+	feed, err := c.getFeed("/api/v1/opds/catalog?" + q.Encode())
 	if err != nil {
 		return nil, 0, err
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, 0, fmt.Errorf("bookorbit: HTTP %d sur /opds/catalog", resp.StatusCode)
-	}
-
-	var feed atomFeed
-	if err := xml.NewDecoder(resp.Body).Decode(&feed); err != nil {
-		return nil, 0, fmt.Errorf("bookorbit: flux OPDS illisible: %w", err)
 	}
 
 	books := make([]Book, 0, len(feed.Entries))
@@ -224,19 +214,74 @@ func (c *opdsClient) fetchCatalog(p catalogParams) ([]Book, int, error) {
 	return books, feed.TotalResults, nil
 }
 
-// proxyGet relaie une requête GET authentifiée vers BookOrbit et retourne la
-// réponse brute (l'appelant est responsable de fermer resp.Body).
-func (c *opdsClient) proxyGet(path string, extraHeaders http.Header) (*http.Response, error) {
+func (c *opdsClient) getFeed(path string) (*atomFeed, error) {
 	req, err := c.newRequest("GET", path, nil)
 	if err != nil {
 		return nil, err
 	}
-	for k, values := range extraHeaders {
-		for _, v := range values {
-			req.Header.Add(k, v)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("bookorbit: HTTP %d sur %s", resp.StatusCode, path)
+	}
+	var feed atomFeed
+	if err := xml.NewDecoder(resp.Body).Decode(&feed); err != nil {
+		return nil, fmt.Errorf("bookorbit: flux OPDS illisible: %w", err)
+	}
+	return &feed, nil
+}
+
+// proxyGet relaie une requête GET authentifiée vers BookOrbit et retourne la
+// réponse brute (l'appelant est responsable de fermer resp.Body).
+func (c *opdsClient) proxyGet(path string) (*http.Response, error) {
+	req, err := c.newRequest("GET", path, nil)
+	if err != nil {
+		return nil, err
+	}
+	return c.stream.Do(req)
+}
+
+// navItem est une entrée des listes de filtres (séries, auteurs).
+type navItem struct {
+	Title string
+	Count int    // nombre de livres
+	Link  string // URL Joseph qui applique le filtre
+}
+
+// fetchNav lit un flux de navigation OPDS (/series ou /authors) et le
+// traduit en liens Joseph, triés par nom.
+func (c *opdsClient) fetchNav(path string) ([]navItem, error) {
+	feed, err := c.getFeed(path)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]navItem, 0, len(feed.Entries))
+	for _, e := range feed.Entries {
+		for _, l := range e.Links {
+			if l.Rel != "subsection" {
+				continue
+			}
+			u, err := url.Parse(l.Href)
+			if err != nil {
+				continue
+			}
+			link := ""
+			if id := u.Query().Get("seriesId"); id != "" {
+				link = "/?series_id=" + url.QueryEscape(id)
+			} else if a := u.Query().Get("author"); a != "" {
+				link = "/?author=" + url.QueryEscape(a)
+			}
+			if link != "" {
+				n, _ := strconv.Atoi(strings.Fields(e.Content + " 0")[0]) // "5 books"
+				items = append(items, navItem{Title: e.Title, Count: n, Link: link})
+			}
 		}
 	}
-	return c.http.Do(req)
+	sort.Slice(items, func(i, j int) bool { return strings.ToLower(items[i].Title) < strings.ToLower(items[j].Title) })
+	return items, nil
 }
 
 // --- Cache mémoire des livres ------------------------------------------

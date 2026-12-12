@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="fr">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Filtres</title>
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Georgia', serif;
+            margin: 0;
+            padding: 10px 10px 90px 10px;
+            background: #fff;
+            color: #000;
+        }
+
+        .container {
+            max-width: 600px;
+            margin: 0 auto;
+        }
+
+        /* Sommaire : saute directement à la liste des auteurs */
+        .tabs {
+            display: table;
+            width: 100%;
+            table-layout: fixed;
+            border-collapse: separate;
+            border-spacing: 12px 0;
+            margin: 10px 0 20px 0;
+        }
+
+        .tab {
+            display: table-cell;
+            text-align: center;
+            padding: 12px 0;
+            border: 3px solid #000;
+            box-shadow: 4px 4px 0 rgba(0, 0, 0, 0.3);
+            color: #000;
+            font-weight: bold;
+            text-decoration: none;
+            text-transform: uppercase;
+        }
+
+        h2 {
+            text-transform: uppercase;
+            border-bottom: 3px solid #000;
+            padding-bottom: 5px;
+        }
+
+        .item {
+            display: block;
+            padding: 14px 10px;
+            border: 3px solid #000;
+            border-top-width: 0;
+            color: #000;
+            text-decoration: none;
+            font-size: 1.1rem;
+        }
+
+        .item:first-of-type {
+            border-top-width: 3px;
+        }
+
+        .item:active {
+            background: #ddd;
+        }
+
+        .count {
+            float: right;
+            color: #555;
+        }
+
+        .footer-fixed {
+            position: fixed;
+            bottom: 0;
+            left: 0;
+            right: 0;
+            background: #fff;
+            border-top: 4px solid #000;
+            padding: 10px;
+        }
+
+        .btn-back {
+            display: block;
+            max-width: 600px;
+            margin: 0 auto;
+            padding: 12px 0;
+            border: 3px solid #000;
+            box-shadow: 4px 4px 0 rgba(0, 0, 0, 0.3);
+            color: #000;
+            font-weight: bold;
+            font-size: 1.2rem;
+            text-align: center;
+            text-decoration: none;
+        }
+    </style>
+</head>
+
+<body>
+    <div class="container">
+        <div class="tabs">
+            <a href="#series" class="tab">Séries</a>
+            <a href="#auteurs" class="tab">Auteurs</a>
+        </div>
+
+        <h2 id="series">Séries</h2>
+        <div>
+            {{ range .Series }}
+            <a href="{{ .Link }}" class="item">{{ .Title }} <span class="count">{{ .Count }}</span></a>
+            {{ else }}
+            <p>Aucune série.</p>
+            {{ end }}
+        </div>
+
+        <h2 id="auteurs">Auteurs</h2>
+        <div>
+            {{ range .Authors }}
+            <a href="{{ .Link }}" class="item">{{ .Title }} <span class="count">{{ .Count }}</span></a>
+            {{ else }}
+            <p>Aucun auteur.</p>
+            {{ end }}
+        </div>
+    </div>
+
+    <div class="footer-fixed">
+        <a href="/" class="btn-back">← RETOUR</a>
+    </div>
+</body>
+
+</html>

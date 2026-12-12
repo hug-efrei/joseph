@@ -6,25 +6,56 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
 
-func TestDownloadName(t *testing.T) {
+func TestPickDownload(t *testing.T) {
+	epub := []BookFile{{ID: 1, Format: "epub"}}
 	cases := []struct {
-		title string
-		kobo  bool
-		want  string
+		title   string
+		files   []BookFile
+		kobo    bool
+		want    string
+		convert bool
 	}{
-		{"Les Piliers de la Terre", true, "Les-Piliers-de-la-Terre.kepub.epub"},
-		{"Un palais de colère et de brume", false, "Un-palais-de-colere-et-de-brume.epub"},
-		{"L'Été (2003) !", false, "L-Ete-2003.epub"},
-		{"日本", false, "livre-7.epub"},
+		{"Les Piliers de la Terre", epub, true, "Les-Piliers-de-la-Terre.kepub.epub", true},
+		{"Un palais de colère et de brume", epub, false, "Un-palais-de-colere-et-de-brume.epub", false},
+		{"L'Été (2003) !", epub, false, "L-Ete-2003.epub", false},
+		{"日本", epub, false, "livre-7.epub", false},
+		{"Natif", []BookFile{{ID: 2, Format: "kepub"}}, true, "Natif.kepub.epub", false},
+		{"Scan", []BookFile{{ID: 3, Format: "pdf"}}, true, "Scan.pdf", false}, // jamais converti
 	}
 	for _, c := range cases {
-		if got := downloadName(Book{ID: 7, Title: c.title}, c.kobo); got != c.want {
-			t.Errorf("downloadName(%q) = %q, want %q", c.title, got, c.want)
+		_, convert, name, ok := pickDownload(Book{ID: 7, Title: c.title, Files: c.files}, c.kobo)
+		if !ok || name != c.want || convert != c.convert {
+			t.Errorf("pickDownload(%q, kobo=%v) = %q convert=%v, want %q convert=%v", c.title, c.kobo, name, convert, c.want, c.convert)
 		}
+	}
+}
+
+func TestFetchNav(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `<feed xmlns="http://www.w3.org/2005/Atom">
+<entry><title>Kingsbridge</title><content type="text">5 books</content>
+  <link rel="subsection" href="/api/v1/opds/catalog?seriesId=892"/></entry>
+<entry><title>Albert Camus</title><content type="text">1 books</content>
+  <link rel="subsection" href="/api/v1/opds/catalog?author=Albert%20Camus"/></entry>
+</feed>`)
+	}))
+	defer srv.Close()
+	items, err := newOpdsClient(srv.URL, "u", "p").fetchNav("/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []navItem{
+		{Title: "Albert Camus", Count: 1, Link: "/?author=Albert+Camus"},
+		{Title: "Kingsbridge", Count: 5, Link: "/?series_id=892"},
+	}
+	if fmt.Sprint(items) != fmt.Sprint(want) {
+		t.Errorf("fetchNav = %v, want %v", items, want)
 	}
 }
 

@@ -110,3 +110,15 @@ func TestGrayThumb(t *testing.T) {
 		t.Errorf("luminance %d, attendu ~200", v)
 	}
 }
+
+func TestGrayThumbRejectsHugeDeclaredSize(t *testing.T) {
+	var in bytes.Buffer
+	jpeg.Encode(&in, image.NewGray(image.Rect(0, 0, 8, 8)), nil)
+	b := in.Bytes()
+	// Réécrit les dimensions du marqueur SOF0 (FFC0) : 60000x60000.
+	i := bytes.Index(b, []byte{0xFF, 0xC0})
+	b[i+5], b[i+6], b[i+7], b[i+8] = 0xEA, 0x60, 0xEA, 0x60
+	if _, err := grayThumb(b, 300); err == nil || !strings.Contains(err.Error(), "trop grande") {
+		t.Fatalf("attendu un refus « trop grande », reçu %v", err)
+	}
+}

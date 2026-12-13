@@ -423,9 +423,21 @@ func isSmallScreen(userAgent string) bool {
 // 1680 px), 300 px reste net sans gaspiller.
 const koboCoverWidth = 300
 
+// maxCoverPixels : 4000x6000, bien au-delà des miniatures BookOrbit (~377x600).
+const maxCoverPixels = 4000 * 6000
+
 // grayThumb réduit une couverture JPEG à width px de large en niveaux de
 // gris (moyenne par bloc, formule de luminance de color.GrayModel).
 func grayThumb(src []byte, width int) ([]byte, error) {
+	// Les dimensions annoncées dans l'en-tête fixent la mémoire du décodage :
+	// on les vérifie avant de décoder (un petit fichier peut annoncer 60000x60000).
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(src))
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Width*cfg.Height > maxCoverPixels {
+		return nil, fmt.Errorf("couverture trop grande (%dx%d)", cfg.Width, cfg.Height)
+	}
 	img, err := jpeg.Decode(bytes.NewReader(src))
 	if err != nil {
 		return nil, err

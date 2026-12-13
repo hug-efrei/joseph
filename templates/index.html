@@ -6,10 +6,6 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, shrink-to-fit=no">
     <title>Joseph Library</title>
     <style>
-        :root {
-            --shadow-color: rgba(0, 0, 0, 0.3);
-            --shadow-color-active: rgba(0, 0, 0, 0.9);
-        }
 
         * {
             box-sizing: border-box;
@@ -42,16 +38,13 @@
             font-weight: bold;
             text-decoration: none;
             color: #000;
-            border: 2px solid #000;
-            padding: 4px 8px;
+            border: 3px solid #000;
+            padding: 8px 16px;
+            font-size: 1.3rem;
+            margin-left: 10px;
             background: #fff;
-            box-shadow: 2px 2px 0 var(--shadow-color);
         }
 
-        .btn-reset:active {
-            box-shadow: 1px 1px 0 var(--shadow-color-active);
-            transform: translate(1px, 1px);
-        }
 
         /* GRILLE DE LIVRES - LEGACY LAYOUT (INLINE-BLOCK) */
         .book-list {
@@ -78,19 +71,13 @@
         /* LA CARTE VISUELLE */
         .visual-card {
             border: 3px solid #000;
-            box-shadow: 6px 6px 0px var(--shadow-color);
             background: #fff;
             display: block;
             /* Pas de flex ici */
             margin-bottom: 4px;
             /* Réduit l'espace avec le titre */
-            transition: transform 0.1s;
         }
 
-        .visual-card:active {
-            transform: translate(2px, 2px);
-            box-shadow: 4px 4px 0px var(--shadow-color-active);
-        }
 
         .card-cover-container {
             width: 100%;
@@ -102,7 +89,7 @@
             background-size: cover;
             background-position: top center;
             background-repeat: no-repeat;
-            background-color: #eee;
+            background-color: #fff;
             border-bottom: 3px solid #000;
         }
 
@@ -123,8 +110,7 @@
             /* Se comporte comme une cellule <td> */
             vertical-align: middle;
             text-align: center;
-            background: #777;
-            /* Gris au lieu de noir */
+            background: #000;
             color: #fff;
             text-decoration: none;
             font-weight: bold;
@@ -139,9 +125,6 @@
             margin: 0;
         }
 
-        .btn-retro-flush:hover {
-            opacity: 0.9;
-        }
 
         /* PADDING HEADER/FOOTER IMPROVED */
         .footer-fixed {
@@ -155,7 +138,6 @@
             z-index: 9999;
             padding: 10px;
             /* Plus d'air */
-            box-shadow: 0 -4px 10px rgba(0, 0, 0, 0.1);
         }
 
         /* PAGINATION RETRO - TABLE LAYOUT */
@@ -184,21 +166,18 @@
             font-size: 1.4rem;
             /* Plus grand pour plus d'impact */
             text-decoration: none;
-            box-shadow: 4px 4px 0 var(--shadow-color);
             height: 50px;
             /* Hauteur fixe pour alignement avec Search */
             line-height: normal;
         }
 
-        .nav-btn:active {
-            box-shadow: 2px 2px 0 var(--shadow-color-active);
-            transform: translate(2px, 2px);
+
+        .nav-text {
+            width: 30%;
+            font-size: 1rem;
         }
 
         .nav-btn.disabled {
-            opacity: 0.4;
-            pointer-events: none;
-            box-shadow: none;
             border-color: #888;
             color: #888;
         }
@@ -242,7 +221,6 @@
             border: 3px solid #000;
             font-family: inherit;
             font-size: 1.1rem;
-            box-shadow: inset 2px 2px 0 var(--shadow-color);
             box-sizing: border-box;
             background: #fff;
             margin: 0;
@@ -260,7 +238,6 @@
             border: 3px solid #000;
             font-weight: bold;
             font-size: 1.1rem;
-            box-shadow: 4px 4px 0 var(--shadow-color);
             cursor: pointer;
             box-sizing: border-box;
             text-align: center;
@@ -274,11 +251,6 @@
             line-height: 44px;
         }
 
-        .search-submit:active,
-        .search-cancel:active {
-            box-shadow: 2px 2px 0 var(--shadow-color-active);
-            transform: translate(2px, 2px);
-        }
 
         /* MOBILE - 2 COLS */
         @media (max-width: 480px) {
@@ -304,7 +276,7 @@
     {{ if or .Author .SeriesID .Query }}
     <div class="active-filters">
         <span>{{ .Filter }}</span>
-        <a href="/" class="btn-reset">Tout effacer X</a>
+        <a href="/" class="btn-reset" aria-label="Effacer le filtre">X</a>
     </div>
     {{ end }}
 
@@ -358,27 +330,27 @@
         {{ else }}
         <!-- MODE NAVIGATION (Défaut) -->
         <div class="pagination">
-            <!-- BOUTON RECHERCHE (Memorise la page actuelle dans last_page) -->
+            <!-- RECHERCHE (mémorise la page actuelle dans last_page) -->
             <a href="/?search_mode=true&page=1&last_page={{.Page}}&author={{.Author}}&series_id={{.SeriesID}}&q={{.Query}}"
-                class="nav-btn" style="width: 15%; font-size: 1.4rem;">?</a>
+                class="nav-btn nav-text">Chercher</a>
 
             <!-- FILTRES (séries, auteurs) -->
-            <a href="/filtres" class="nav-btn" style="width: 15%; font-size: 1.4rem;">&#8801;</a>
+            <a href="/filtres" class="nav-btn nav-text">Filtres</a>
 
-            <!-- PRECEDENT (35%) -->
+            <!-- PRECEDENT -->
             {{ if gt .Page 1 }}
             <a href="/?q={{.Query}}&page={{.PrevPage}}&author={{.Author}}&series_id={{.SeriesID}}&search_mode={{if .ShowSearch}}true{{else}}false{{end}}&last_page={{.LastPage}}"
-                class="nav-btn" style="width: 35%;">&#9664;</a>
+                class="nav-btn" style="width: 20%;">&laquo;</a>
             {{ else }}
-            <div class="nav-btn disabled" style="width: 35%;">&#9664;</div>
+            <div class="nav-btn disabled" style="width: 20%;">&laquo;</div>
             {{ end }}
 
-            <!-- SUIVANT (35%) -->
+            <!-- SUIVANT -->
             {{ if .HasNext }}
             <a href="/?q={{.Query}}&page={{.NextPage}}&author={{.Author}}&series_id={{.SeriesID}}&search_mode={{if .ShowSearch}}true{{else}}false{{end}}&last_page={{.LastPage}}"
-                class="nav-btn" style="width: 35%;">&#9654;</a>
+                class="nav-btn" style="width: 20%;">&raquo;</a>
             {{ else }}
-            <div class="nav-btn disabled" style="width: 35%;">&#9654;</div>
+            <div class="nav-btn disabled" style="width: 20%;">&raquo;</div>
             {{ end }}
         </div>
         {{ end }}

@@ -6,10 +6,6 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{{ .Book.Title }}</title>
     <style>
-        :root {
-            --shadow-color: rgba(0, 0, 0, 0.3);
-            --shadow-color-active: rgba(0, 0, 0, 0.9);
-        }
 
         * {
             box-sizing: border-box;
@@ -80,7 +76,6 @@
             /* Prend 100% de sa cell (35% total) */
             margin: 0;
             border: 3px solid #000;
-            box-shadow: 6px 6px 0 var(--shadow-color);
             background: #fff;
             padding: 2px;
             /* Petit cadre blanc */
@@ -131,8 +126,7 @@
             font-size: 1rem;
             line-height: 1.4;
             margin-bottom: 20px;
-            background: #f9f9f9;
-            box-shadow: 4px 4px 0 var(--shadow-color);
+            background: #fff;
         }
 
         /* BOUTONS D'ACTION - EMPILEMENT (STACK) */
@@ -146,24 +140,18 @@
             width: 100%;
             padding: 15px 0;
             border: 3px solid #000;
-            background: #777;
-            /* Gris au lieu de noir */
+            background: #000;
             color: #fff;
             text-decoration: none;
             font-weight: bold;
             font-size: 1.2rem;
             text-transform: uppercase;
             text-align: center;
-            box-shadow: 4px 4px 0 var(--shadow-color);
             /* Matching nav style */
             margin-bottom: 12px;
             /* Espace entre les boutons */
         }
 
-        .btn-big:active {
-            box-shadow: 2px 2px 0 var(--shadow-color-active);
-            transform: translate(2px, 2px);
-        }
 
         /* FOOTER FIXE */
         .footer-fixed {
@@ -176,7 +164,6 @@
             border-top: 4px solid #000;
             z-index: 9999;
             padding: 10px;
-            box-shadow: 0 -4px 10px rgba(0, 0, 0, 0.1);
         }
 
         .btn-back {
@@ -188,17 +175,12 @@
             color: #000;
             font-weight: bold;
             text-decoration: none;
-            box-shadow: 4px 4px 0 var(--shadow-color);
             font-size: 1.2rem;
             text-align: center;
             height: 50px;
             line-height: normal;
         }
 
-        .btn-back:active {
-            box-shadow: 2px 2px 0 var(--shadow-color-active);
-            transform: translate(2px, 2px);
-        }
     </style>
 </head>
 
@@ -231,7 +213,7 @@
         </div>
 
         <div class="actions-stack">
-            <a href="{{ dl .Book .Kobo }}" class="btn-big">⬇ Télécharger</a>
+            <a href="{{ dl .Book .Kobo }}" class="btn-big">Télécharger</a>
         </div>
 
         {{ if .Book.Description }}

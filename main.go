@@ -3,9 +3,12 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"fmt"
 	"html/template"
+	"image"
+	"image/jpeg"
 	"io"
 	"log"
 	"net/http"
@@ -53,11 +56,25 @@ var tmpl = template.Must(template.New("").Funcs(template.FuncMap{
 	"dl": downloadPath,
 }).ParseGlob("templates/*.html"))
 
-func render(w http.ResponseWriter, name string, data any) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := tmpl.ExecuteTemplate(w, name, data); err != nil {
+// render envoie la page compressée en gzip quand le navigateur l'accepte
+// (~12 Ko → ~3 Ko : le wifi des Kobo est lent).
+func render(w http.ResponseWriter, r *http.Request, name string, data any) {
+	var buf bytes.Buffer
+	if err := tmpl.ExecuteTemplate(&buf, name, data); err != nil {
 		log.Printf("template %s : %v", name, err)
+		http.Error(w, "Erreur d'affichage", http.StatusInternalServerError)
+		return
 	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Vary", "Accept-Encoding")
+	if !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		w.Write(buf.Bytes())
+		return
+	}
+	w.Header().Set("Content-Encoding", "gzip")
+	gz := gzip.NewWriter(w)
+	gz.Write(buf.Bytes())
+	gz.Close()
 }
 
 // statusWriter retient le code HTTP pour le log.
@@ -150,7 +167,7 @@ func main() {
 		if seriesID > 0 {
 			seriesIDStr = strconv.Itoa(seriesID)
 		}
-		render(w, "index.html", map[string]any{
+		render(w, r, "index.html", map[string]any{
 			"Books": books, "Query": query, "Author": author, "SeriesID": seriesIDStr, "Filter": filter,
 			"Page": page, "HasNext": page*pageSize < total, "PrevPage": page - 1, "NextPage": page + 1,
 			"ShowSearch": q.Get("search_mode") == "true", "LastPage": lastPage,
@@ -160,14 +177,22 @@ func main() {
 
 	// Choix d'un filtre : listes des séries et des auteurs.
 	mux.HandleFunc("GET /filtres", func(w http.ResponseWriter, r *http.Request) {
+		// Les deux listes en parallèle : la page s'affiche en un aller-retour.
+		var authors []navItem
+		var authErr error
+		done := make(chan struct{})
+		go func() {
+			authors, authErr = client.fetchNav("/api/v1/opds/authors")
+			close(done)
+		}()
 		series, err := client.fetchNav("/api/v1/opds/series")
+		<-done
 		if err == nil {
-			var authors []navItem
-			authors, err = client.fetchNav("/api/v1/opds/authors")
-			if err == nil {
-				render(w, "filters.html", map[string]any{"Series": series, "Authors": authors})
-				return
-			}
+			err = authErr
+		}
+		if err == nil {
+			render(w, r, "filters.html", map[string]any{"Series": series, "Authors": authors})
+			return
 		}
 		log.Printf("bookorbit: %v", err)
 		http.Error(w, "BookOrbit est injoignable, réessaie dans un instant.", http.StatusBadGateway)
@@ -182,7 +207,7 @@ func main() {
 			return
 		}
 		q := r.URL.Query()
-		render(w, "book.html", map[string]any{
+		render(w, r, "book.html", map[string]any{
 			"Book": book, "Kobo": isKobo(r.UserAgent()),
 			"BackQuery": q.Get("q"), "BackPage": q.Get("page"), "BackSearchMode": q.Get("search_mode"),
 			"BackAuthor": q.Get("author"), "BackSeriesID": q.Get("series_id"),
@@ -190,15 +215,22 @@ func main() {
 	})
 
 	// Couverture : proxy + cache disque de la miniature BookOrbit
-	// (cache vidé par install.sh à chaque mise à jour).
+	// (cache vidé par install.sh à chaque mise à jour). Sur Kobo, version
+	// niveaux de gris réduite : ~4x plus légère et plus rapide à décoder.
 	mux.HandleFunc("GET /cover/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id, err := strconv.Atoi(r.PathValue("id"))
 		if err != nil {
 			http.NotFound(w, r)
 			return
 		}
-		cachePath := filepath.Join(CacheDir, strconv.Itoa(id)+".jpg")
+		kobo := isKobo(r.UserAgent())
+		name := strconv.Itoa(id) + ".jpg"
+		if kobo {
+			name = strconv.Itoa(id) + "-kobo.jpg"
+		}
+		cachePath := filepath.Join(CacheDir, name)
 		w.Header().Set("Cache-Control", "public, max-age=604800")
+		w.Header().Set("Vary", "User-Agent")
 		if _, err := os.Stat(cachePath); err == nil {
 			http.ServeFile(w, r, cachePath)
 			return
@@ -214,10 +246,17 @@ func main() {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		body, err := io.ReadAll(resp.Body)
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
 		if err != nil {
 			w.WriteHeader(http.StatusBadGateway)
 			return
+		}
+		if kobo {
+			if gray, err := grayThumb(body, koboCoverWidth); err == nil {
+				body = gray
+			} else {
+				log.Printf("cover %d : conversion gris impossible : %v", id, err)
+			}
 		}
 		if err := os.WriteFile(cachePath, body, 0644); err != nil {
 			log.Printf("cover %d : cache impossible : %v", id, err)
@@ -378,6 +417,44 @@ func isSmallScreen(userAgent string) bool {
 		}
 	}
 	return false
+}
+
+// koboCoverWidth : une vignette fait ~1/4 de la largeur d'une Kobo (1072 à
+// 1680 px), 300 px reste net sans gaspiller.
+const koboCoverWidth = 300
+
+// grayThumb réduit une couverture JPEG à width px de large en niveaux de
+// gris (moyenne par bloc, formule de luminance de color.GrayModel).
+func grayThumb(src []byte, width int) ([]byte, error) {
+	img, err := jpeg.Decode(bytes.NewReader(src))
+	if err != nil {
+		return nil, err
+	}
+	b := img.Bounds()
+	w := min(width, b.Dx())
+	h := max(1, b.Dy()*w/b.Dx())
+	dst := image.NewGray(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		y0, y1 := b.Min.Y+y*b.Dy()/h, b.Min.Y+max((y+1)*b.Dy()/h, y*b.Dy()/h+1)
+		for x := 0; x < w; x++ {
+			x0, x1 := b.Min.X+x*b.Dx()/w, b.Min.X+max((x+1)*b.Dx()/w, x*b.Dx()/w+1)
+			var sum, n uint32
+			for sy := y0; sy < y1; sy++ {
+				for sx := x0; sx < x1; sx++ {
+					r, g, bl, _ := img.At(sx, sy).RGBA()
+					sum += (19595*r + 38470*g + 7471*bl + 1<<15) >> 24
+					n++
+				}
+			}
+			dst.Pix[y*dst.Stride+x] = uint8(sum / n)
+		}
+	}
+	var out bytes.Buffer
+	// Qualité 60 : un écran e-ink n'affiche que 16 niveaux de gris.
+	if err := jpeg.Encode(&out, dst, &jpeg.Options{Quality: 60}); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
 }
 
 // maxEpubBytes borne la taille lue en mémoire pour la conversion kepub.

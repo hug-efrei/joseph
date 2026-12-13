@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"image"
+	"image/jpeg"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -82,5 +84,29 @@ func TestToKepubRejectsOversizedDeclaredSize(t *testing.T) {
 	zw.Close()
 	if _, err := toKepub(context.Background(), &buf); err == nil || !strings.Contains(err.Error(), "trop gros") {
 		t.Fatalf("attendu un refus « trop gros », reçu %v", err)
+	}
+}
+
+func TestGrayThumb(t *testing.T) {
+	src := image.NewRGBA(image.Rect(0, 0, 377, 600))
+	for i := range src.Pix {
+		src.Pix[i] = 200 // gris clair uniforme, alpha opaque
+	}
+	var in bytes.Buffer
+	jpeg.Encode(&in, src, nil)
+	out, err := grayThumb(in.Bytes(), 300)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := jpeg.Decode(bytes.NewReader(out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, ok := img.(*image.Gray)
+	if !ok || g.Bounds().Dx() != 300 || g.Bounds().Dy() != 477 {
+		t.Fatalf("attendu Gray 300x477, reçu %T %v", img, img.Bounds())
+	}
+	if v := g.GrayAt(150, 238).Y; v < 195 || v > 205 {
+		t.Errorf("luminance %d, attendu ~200", v)
 	}
 }

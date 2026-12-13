@@ -108,7 +108,7 @@ const (
 
 // toBook convertit une entrée Atom OPDS en Book utilisable par les templates.
 func (e atomEntry) toBook() Book {
-	b := Book{Title: e.Title, Description: e.Content}
+	b := Book{Title: e.Title, Description: strings.TrimSpace(e.Content)}
 
 	if id := parseTrailingID(e.ID); id > 0 {
 		b.ID = id
